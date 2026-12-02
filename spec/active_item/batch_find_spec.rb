@@ -91,6 +91,13 @@ RSpec.describe 'ActiveItem batch_find' do
     end
   end
 
+  it 'falls back to the scan for a key of the wrong type' do
+    dynamo_client.put_item(table_name: "#{TABLE_PREFIX}-widgets", item: { 'id' => 'w1', 'name' => 'Alpha' })
+
+    expect(model_class.where(id: 123).to_a).to eq([])
+    expect(model_class.where(id: 123).count).to eq(0)
+  end
+
   it 'counts a primary-key where without scanning' do
     dynamo_client.put_item(table_name: "#{TABLE_PREFIX}-widgets", item: { 'id' => 'w1', 'name' => 'Alpha' })
     dynamo_client.put_item(table_name: "#{TABLE_PREFIX}-widgets", item: { 'id' => 'w2', 'name' => 'Beta' })

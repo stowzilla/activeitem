@@ -957,6 +957,10 @@ module ActiveItem
         kept << record if verdict
       end
       kept
+    rescue Aws::DynamoDB::Errors::ValidationException
+      # A key of the wrong type (where(id: 123) on a string key) can't be a
+      # GetItem key; the scan it used before matches nothing and says so.
+      nil
     end
 
     # Primary-key values to BatchGet, [] when the lookup matches nothing, nil when
