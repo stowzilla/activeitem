@@ -173,6 +173,7 @@ module ActiveItem
     #
     # @example Batch find by primary key (automatically uses BatchGetItem)
     #   Customer.where(customer_id: ['cust-1', 'cust-2', 'cust-3'])
+    #   Customer.where(id: 'cust-1')
     #   # Equivalent to: Customer.batch_find(['cust-1', 'cust-2', 'cust-3'])
     #
     def where(**conditions)
@@ -186,24 +187,8 @@ module ActiveItem
       ilike = conditions.delete(:ilike)
       exact = conditions.delete(:exact) || false
 
-      # Optimization: Detect primary key array queries and use batch_find
-      # This makes Customer.where(customer_id: [ids]) automatically efficient
-      # Also supports .where(id: [ids]) since 'id' is aliased to the primary key
-      if conditions.size == 1 && !index_name
-        key = conditions.keys.first.to_s
-        value = conditions.values.first
-
-        # Check if querying primary key with an array
-        # Accept both the actual primary key name (e.g., 'customer_id') and 'id' (the alias)
-        is_primary_key_query = key == primary_key.to_s || key == 'id'
-
-        if is_primary_key_query && value.is_a?(Array)
-          # Return a Relation wrapping the batch_find results
-          # This allows further chaining like .where(...).map(&:to_h)
-          return Relation.new(self, preloaded_records: batch_find(value))
-        end
-      end
-
+      # A primary-key condition (where(id: x) or where(id: [ids])) stays a
+      # condition so it survives chaining; the Relation reads it with BatchGetItem.
       Relation.new(self, conditions: conditions, index_name: index_name,
                          ilike_attributes: Relation.resolve_ilike_attributes(ilike, conditions), ilike_exact: exact)
     end

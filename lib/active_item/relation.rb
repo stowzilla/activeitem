@@ -230,11 +230,10 @@ module ActiveItem
 
     # Get first record
     #
-    # When the relation is already loaded (e.g. built from batch_find via
-    # where(id: [...]), which stores preloaded_records and leaves conditions
-    # empty), read directly from the loaded records. Routing through
-    # limit(1).to_a would spawn a fresh, condition-less relation that ignores
-    # the preload and scans the table, returning an arbitrary unrelated record.
+    # When the relation is already loaded (built with preloaded_records, which
+    # leaves conditions empty), read directly from the loaded records. Routing
+    # through limit(1).to_a would spawn a fresh, condition-less relation that
+    # ignores the preload and scans the table, returning an unrelated record.
     def first
       return @records.first if @loaded
 
@@ -263,6 +262,13 @@ module ActiveItem
       end
 
       return @records.length if @loaded
+
+      # A primary-key lookup reads the items either way: keep them, so a following
+      # each/to_a doesn't read them again.
+      unless conditions[:_empty] || primary_key_ids(normalize_conditions(conditions)).nil?
+        load_records
+        return @records.length
+      end
 
       execute_count_query
     end
@@ -513,6 +519,9 @@ module ActiveItem
         params[:limit] = limit_value if limit_value
         return { operation: :scan, table: resolved_model.table_name, params: params }
       end
+
+      pk_ids = primary_key_ids(normalized_conditions)
+      return { operation: :batch_get, table: resolved_model.table_name, keys: pk_ids, limit: limit_value } unless pk_ids.nil?
 
       if effective_index && normalized_conditions.any?
         params = build_explain_query_params(effective_index, normalized_conditions)
@@ -941,12 +950,101 @@ module ActiveItem
       end
     end
 
+    # Records for a primary-key condition, or nil when this relation is not one.
+    # GetItem/BatchGetItem reads those items. A Scan filtered on `id` reads the table.
+    def records_by_primary_key(normalized_conditions)
+      ids = primary_key_ids(normalized_conditions)
+      return nil if ids.nil?
+
+      kept = []
+      resolved_model.batch_find(ids).each do |record|
+        verdict = primary_key_record_verdict(record)
+        return nil if verdict.nil?
+
+        kept << record if verdict
+      end
+      kept
+    rescue Aws::DynamoDB::Errors::ValidationException
+      # A key of the wrong type (where(id: 123) on a string key) can't be a
+      # GetItem key; the scan it used before matches nothing and says so.
+      nil
+    end
+
+    # Primary-key values to BatchGet, [] when the lookup matches nothing, nil when
+    # this relation should use a query or a scan instead.
+    def primary_key_ids(normalized_conditions)
+      return nil if index_name
+      return nil unless ruby_evaluable_scope?(normalized_conditions)
+
+      pk = resolved_model.primary_key.to_s
+      pair = normalized_conditions.find { |key, _| [pk, 'id'].include?(key.to_s) }
+      return nil unless pair
+      return nil if ilike_attribute?(pair.first)
+
+      ids_for_primary_key(pair.last)
+    end
+
+    def ids_for_primary_key(value)
+      case value
+      when String, Numeric
+        [value]
+      when Array
+        return [] if value.empty?
+        return nil unless value.all? { |each| each.is_a?(String) || each.is_a?(Numeric) }
+
+        value.uniq
+      end
+    end
+
+    def ruby_evaluable_scope?(normalized_conditions)
+      (normalized_conditions.to_a + normalize_conditions(not_conditions).to_a).all? do |attr, expected|
+        ruby_evaluable_condition?(attr, expected)
+      end
+    end
+
+    def ruby_evaluable_condition?(attr, expected)
+      return false if attr.to_s.include?('.')
+      return false if expected.is_a?(Hash) || expected.is_a?(Range)
+      return true if expected.nil? || scalar_condition_value?(expected) || expected.is_a?(ActiveItem::BeginsWith)
+      return true if expected.is_a?(ActiveItem::Base)
+      return expected.all? { |each| each.nil? || scalar_condition_value?(each) } if expected.is_a?(Array)
+
+      false
+    end
+
+    # true keeps the record, false drops it, nil means a condition DynamoDB would
+    # decide and Ruby cannot (fall back to the query or scan).
+    def primary_key_record_verdict(record)
+      normalize_conditions(conditions).each do |attr, expected|
+        result = condition_verdict(record, attr, expected, ilike: ilike_attribute?(attr))
+        return nil if result.nil?
+        return false unless result
+      end
+
+      normalize_conditions(not_conditions).each do |attr, expected|
+        # A filter expression does not match an item whose attribute is missing.
+        return false if !expected.nil? && read_condition_attribute(record, attr).nil?
+
+        result = condition_verdict(record, attr, expected, ilike: false)
+        return nil if result.nil?
+        return false if result
+      end
+
+      true
+    end
+
     def execute_query
       # Handle empty marker (from associations with nil key)
       return [] if conditions[:_empty]
 
       # Normalize conditions to resolve attribute aliases
       normalized_conditions = normalize_conditions(conditions)
+
+      by_key = records_by_primary_key(normalized_conditions)
+      unless by_key.nil?
+        by_key = apply_ilike_filter(by_key)
+        return limit_value ? by_key.take(limit_value) : by_key
+      end
 
       records = if normalized_conditions.empty? && not_conditions.empty?
                   # Direct scan - don't call model.all to avoid recursion
