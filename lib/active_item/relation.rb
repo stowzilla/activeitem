@@ -263,6 +263,13 @@ module ActiveItem
 
       return @records.length if @loaded
 
+      # A primary-key lookup reads the items either way: keep them, so a following
+      # each/to_a doesn't read them again.
+      unless conditions[:_empty] || primary_key_ids(normalize_conditions(conditions)).nil?
+        load_records
+        return @records.length
+      end
+
       execute_count_query
     end
 
@@ -1067,13 +1074,6 @@ module ActiveItem
       return 0 if conditions[:_empty]
 
       normalized_conditions = normalize_conditions(conditions)
-
-      by_key = records_by_primary_key(normalized_conditions)
-      unless by_key.nil?
-        by_key = apply_ilike_filter(by_key)
-        total = by_key.length
-        return limit_value ? [total, limit_value].min : total
-      end
 
       effective_index = (index_name || resolved_model.send(:detect_index_for_conditions, normalized_conditions) if normalized_conditions.any?)
 

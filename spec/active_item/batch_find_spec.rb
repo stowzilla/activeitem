@@ -91,6 +91,15 @@ RSpec.describe 'ActiveItem batch_find' do
     end
   end
 
+  it 'reads the items once for empty? then each' do
+    dynamo_client.put_item(table_name: "#{TABLE_PREFIX}-widgets", item: { 'id' => 'w1', 'name' => 'Alpha' })
+
+    expect(dynamo_client).to receive(:batch_get_item).once.and_call_original
+    relation = model_class.where(id: %w[w1 w2])
+    expect(relation.empty?).to be false
+    expect(relation.map(&:name)).to eq(['Alpha'])
+  end
+
   it 'falls back to the scan for a key of the wrong type' do
     dynamo_client.put_item(table_name: "#{TABLE_PREFIX}-widgets", item: { 'id' => 'w1', 'name' => 'Alpha' })
 
