@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.28
+
+### Fixed
+
+- **`where` on the primary key scanned the table.** `where(id: [ids])` already used BatchGetItem, but a scalar `where(id: key)`, `where(id: key).count`, and `where(id: ids, name: 'kept')` fell through to a Scan. A primary-key condition (the key name or `id`, a string, a number, or an array of those) now BatchGets those items and applies the other conditions in memory. A range, a nested path, an explicit index, or a case-insensitive match on the key itself still uses the query or scan it used before.
+- **Chaining onto `where(id: [ids])` dropped the ids.** That call returned already-loaded records with no conditions, so `.not(...)`, `.where(...)`, or `.limit(...)` on it scanned the table without the id filter and returned records outside the list. The ids now stay a condition, and the chained relation still reads them with BatchGetItem.
+
 ## 0.0.27
 
 ### Added
